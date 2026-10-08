@@ -96,7 +96,8 @@ def get_user(user_id):
 def update_money(user_id, amount):
     conn = sqlite3.connect('mira_bot.db')
     c = conn.cursor()
-    c.execute("UPDATE users SET money = money + ? WHERE user_id = ?", (amount, user_id))
+    # Clamp at zero so balances can never go negative
+    c.execute("UPDATE users SET money = MAX(money + ?, 0) WHERE user_id = ?", (amount, user_id))
     conn.commit()
     conn.close()
 
@@ -116,7 +117,7 @@ async def on_ready():
     print("  !help - Complete command guide")
     print("  !balance or !bal - Check cash and stats")
     print("\n🎯 Gang Commands:")
-    print("  !joinggang [gang] - Join a gang")
+    print("  !joingang [gang] - Join a gang")
     print("    Available: daltons, wildbunch, josie, officers, bankers")
     print("  !assignrole [@member] [role] - Assign roles (Leader only)")
     print("\n💰 Economy Commands:")
@@ -145,11 +146,16 @@ async def on_ready():
     print("🔄 Slash commands synced!")
     print("✅ BOT IS ONLINE AND READY!".center(60))
     print("="*60 + "\n")
+@bot.event
+async def on_command_error(ctx, error):
+    if isinstance(error, commands.CommandOnCooldown):
+        await ctx.send(f"⏳ Slow down, partner! Try again in {error.retry_after:.0f}s.")
+
 @bot.hybrid_command(name='mira')
 async def mira_intro(ctx):
     embed = discord.Embed(title="🤠 Howdy! I'm Mira!", 
         description="Short gal with curly brown hair running the Wild West!\n\n"
-                    "**Commands:** !balance, !joinggang, !work, !makedrug, !selldrug, !heist, !rob, !duel, !arrest",
+                    "**Commands:** !balance, !joingang, !work, !makedrug, !selldrug, !heist, !rob, !duel, !arrest",
         color=0xD4AF37)
     await ctx.send(embed=embed)
 
@@ -162,7 +168,7 @@ async def balance(ctx, member: discord.Member = None):
         color=0xFFD700)
     await ctx.send(embed=embed)
 
-@bot.hybrid_command(name='joinggang')
+@bot.hybrid_command(name='joingang', aliases=['joinggang'])
 async def join_gang(ctx, gang_name: str):
     gang_name = gang_name.lower()
     if gang_name not in GANGS:
@@ -175,7 +181,33 @@ async def join_gang(ctx, gang_name: str):
     conn.close()
     await ctx.send(f"{GANGS[gang_name]['emoji']} Joined **{GANGS[gang_name]['name']}**!")
 
+@bot.hybrid_command(name='leavegang')
+async def leave_gang(ctx):
+    user = get_user(ctx.author.id)
+    if not user[2]:
+        await ctx.send("❌ You're not in a gang!")
+        return
+    conn = sqlite3.connect('mira_bot.db')
+    c = conn.cursor()
+    c.execute("UPDATE users SET gang = NULL, role = NULL WHERE user_id = ?", (ctx.author.id,))
+    conn.commit()
+    conn.close()
+    await ctx.send("👋 You left your gang. The frontier is lonely...")
+
+@bot.hybrid_command(name='ganginfo')
+async def gang_info(ctx):
+    user = get_user(ctx.author.id)
+    if not user[2]:
+        await ctx.send("❌ You're not in a gang! Join one with `!joingang`.")
+        return
+    gang = GANGS[user[2]]
+    embed = discord.Embed(title=f"{gang['emoji']} {gang['name']}", color=gang['color'])
+    embed.add_field(name="Your role", value=user[3] or "No role yet", inline=True)
+    embed.add_field(name="Your bounty", value=f"${user[4]}", inline=True)
+    await ctx.send(embed=embed)
+
 @bot.hybrid_command(name='work')
+@commands.cooldown(1, 60, commands.BucketType.user)
 async def work(ctx):
     jobs = [("mined gold", random.randint(20, 50)), ("herded cattle", random.randint(15, 40))]
     job, pay = random.choice(jobs)
@@ -206,6 +238,7 @@ async def make_drug(ctx, drug_type: str, amount: int = 1):
 async def sell_drug(ctx, drug_type: str, amount: int = 1):
     drug_type = drug_type.lower()
     if drug_type not in DRUGS:
+        await ctx.send(f"❌ Choose: {', '.join(DRUGS.keys())}")
         return
     conn = sqlite3.connect('mira_bot.db')
     c = conn.cursor()
@@ -220,6 +253,21 @@ async def sell_drug(ctx, drug_type: str, amount: int = 1):
     conn.close()
     update_money(ctx.author.id, price)
     await ctx.send(f"💰 Sold for **${price}**!")
+
+@bot.hybrid_command(name='inventory', aliases=['inv'])
+async def inventory(ctx):
+    conn = sqlite3.connect('mira_bot.db')
+    c = conn.cursor()
+    drugs = c.execute("SELECT drug_type, quantity FROM drugs WHERE user_id=? AND quantity > 0",
+                      (ctx.author.id,)).fetchall()
+    conn.close()
+    if not drugs:
+        await ctx.send("🎒 Your saddlebags are empty! Craft goods with `!makedrug`.")
+        return
+    lines = [f"🧪 **{DRUGS[d[0]]['name']}** x{d[1]}" for d in drugs]
+    embed = discord.Embed(title=f"🎒 {ctx.author.display_name}'s Inventory",
+                          description="\n".join(lines), color=0x8B4513)
+    await ctx.send(embed=embed)
 
 @bot.hybrid_command(name='heist')
 @commands.cooldown(1, 300, commands.BucketType.guild)
@@ -263,8 +311,10 @@ async def heist(ctx):
         await ctx.send(f"❌ FAILED! {correct}/3")
 
 @bot.hybrid_command(name='rob')
+@commands.cooldown(1, 60, commands.BucketType.user)
 async def rob(ctx, member: discord.Member):
     if member.bot or member == ctx.author:
+        await ctx.send("❌ You can't rob them, partner!")
         return
     target = get_user(member.id)
     if target[1] < 50:
@@ -281,6 +331,7 @@ async def rob(ctx, member: discord.Member):
 @bot.hybrid_command(name='duel')
 async def duel(ctx, member: discord.Member, amount: int):
     if member.bot or member == ctx.author:
+        await ctx.send("❌ You can't duel them, partner!")
         return
     user = get_user(ctx.author.id)
     target = get_user(member.id)
@@ -296,6 +347,7 @@ async def duel(ctx, member: discord.Member, amount: int):
             await ctx.send("❌ Declined!")
             return
     except asyncio.TimeoutError:
+        await ctx.send("⏰ Duel expired — no answer!")
         return
     winner = random.choice([ctx.author, member])
     loser = member if winner == ctx.author else ctx.author
@@ -376,9 +428,9 @@ async def help(ctx):
         name="💰 Economy & Trading",
         value=(
             "**!balance** - Check your cash stash\n"
-            "**!buy [drug] [amount]** - Purchase goods\n"
-            "**!sell [drug] [amount]** - Sell your goods\n"
-            "**!make [drug] [amount]** - Craft goods\n"
+            "**!work** - Earn money from jobs (1 min cooldown)\n"
+            "**!makedrug [type] [amount]** - Craft goods\n"
+            "**!selldrug [type] [amount]** - Sell your goods\n"
             "**!inventory** - Check your supplies\n"
             "Available goods: `opium`, `whiskey`, `tobacco`"
         ),
@@ -389,9 +441,25 @@ async def help(ctx):
     embed.add_field(
         name="🏦 Actions & Heists",
         value=(
-            "**!heist** - Rob the bank (risky business!)\n"
+            "**!heist** - Rob the bank with your gang (risky business!)\n"
+            "**!rob [@member]** - Attempt to rob another player\n"
+            "**!duel [@member] [amount]** - Challenge someone to a duel\n"
             "**!arrest [@member]** - Arrest outlaws (Officers only)\n"
             "**!profile** - View your outlaw profile"
+        ),
+        inline=False
+    )
+
+    # Property Commands
+    embed.add_field(
+        name="🏠 Property & Horses",
+        value=(
+            "**!buyhouse [type]** - Purchase frontier property\n"
+            "Types: `tent`, `cabin`, `ranch`, `saloon`, `manor`\n\n"
+            "**!buyhorse [type]** - Buy a Wild West horse\n"
+            "Types: `mare`, `mustang`, `thoroughbred`, `warhorse`, `arabian`\n\n"
+            "**!sellhorse** - Sell your horse (50% back)\n"
+            "**!property** - View your properties and horses"
         ),
         inline=False
     )
@@ -465,6 +533,23 @@ async def buy_horse(ctx, horse_type: str):
     
     await ctx.send(f"{horse['emoji']} Purchased **{horse['name']}** for ${horse['price']}!\nSpeed: {'⭐' * horse['speed']}\n{horse['description']}")
 
+@bot.hybrid_command(name='sellhorse')
+async def sell_horse(ctx):
+    conn = sqlite3.connect('mira_bot.db')
+    c = conn.cursor()
+    horse = c.execute("SELECT horse_type, horse_name FROM horses WHERE user_id=?",
+                      (ctx.author.id,)).fetchone()
+    if not horse:
+        await ctx.send("❌ You don't own a horse!")
+        conn.close()
+        return
+    sell_price = int(HORSES[horse[0]]['price'] * 0.5)
+    c.execute("DELETE FROM horses WHERE user_id=?", (ctx.author.id,))
+    conn.commit()
+    conn.close()
+    update_money(ctx.author.id, sell_price)
+    await ctx.send(f"🐴 Sold **{horse[1]}** for **${sell_price}**!")
+
 @bot.hybrid_command(name='property')
 async def view_property(ctx, member: discord.Member = None):
     member = member or ctx.author
@@ -499,6 +584,19 @@ async def view_property(ctx, member: discord.Member = None):
         embed.add_field(name="🐴 Horse", value="No horse owned", inline=False)
     
     await ctx.send(embed=embed)
+
+@bot.hybrid_command(name='profile')
+async def profile(ctx, member: discord.Member = None):
+    member = member or ctx.author
+    user = get_user(member.id)
+    gang_name = GANGS[user[2]]['name'] if user[2] else "None"
+    embed = discord.Embed(title=f"🤠 {member.display_name}'s Outlaw Profile", color=0xD4AF37)
+    embed.add_field(name="💰 Cash", value=f"${user[1]}", inline=True)
+    embed.add_field(name="🎯 Gang", value=gang_name, inline=True)
+    embed.add_field(name="🎭 Role", value=user[3] or "None", inline=True)
+    embed.add_field(name="⭐ Bounty", value=f"${user[4]}", inline=True)
+    embed.add_field(name="👮 Arrests", value=str(user[5]), inline=True)
+    await ctx.send(embed=embed)
 # Admin command - Only for owner (Your ID: 747474910850318437)
 @bot.hybrid_command(name='addmoney')
 async def add_money_admin(ctx, member: discord.Member = None, amount: int = None):
@@ -527,5 +625,14 @@ if __name__ == '__main__':
     TOKEN = os.getenv('DISCORD_TOKEN')
     if not TOKEN:
         print('Error: DISCORD_TOKEN not found!')
+        print('Copy .env.example to .env and paste your bot token in it.')
     else:
-        bot.run(TOKEN)
+        try:
+            bot.run(TOKEN)
+        except discord.errors.PrivilegedIntentsRequired:
+            print('\n❌ PRIVILEGED INTENTS NOT ENABLED!')
+            print('Go to https://discord.com/developers/applications')
+            print('→ your app → Bot → turn ON "MESSAGE CONTENT INTENT"')
+            print('and "SERVER MEMBERS INTENT", then restart the bot.')
+        except discord.errors.LoginFailure:
+            print('\n❌ Invalid Discord token! Double-check your DISCORD_TOKEN.')
