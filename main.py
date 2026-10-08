@@ -10,6 +10,7 @@ from discord import app_commands
 import os
 import random
 import asyncio
+import time
 from datetime import timedelta
 import sqlite3
 
@@ -25,7 +26,8 @@ def init_db():
     c = conn.cursor()
     c.execute('''CREATE TABLE IF NOT EXISTS users
                  (user_id INTEGER PRIMARY KEY, money INTEGER DEFAULT 100,
-                  gang TEXT, role TEXT, bounty INTEGER DEFAULT 0, arrests INTEGER DEFAULT 0)''')
+                  gang TEXT, role TEXT, bounty INTEGER DEFAULT 0, arrests INTEGER DEFAULT 0,
+                  bank INTEGER DEFAULT 0, last_daily INTEGER DEFAULT 0, daily_streak INTEGER DEFAULT 0)''')
     c.execute('''CREATE TABLE IF NOT EXISTS drugs
                  (user_id INTEGER, drug_type TEXT, quantity INTEGER,
                   PRIMARY KEY (user_id, drug_type))''')
@@ -37,7 +39,23 @@ def init_db():
     conn.commit()
     conn.close()
 
+def migrate_db():
+    """Add newer columns/tables to databases created by older bot versions."""
+    conn = sqlite3.connect('mira_bot.db')
+    c = conn.cursor()
+    for col in ["bank INTEGER DEFAULT 0", "last_daily INTEGER DEFAULT 0", "daily_streak INTEGER DEFAULT 0"]:
+        try:
+            c.execute(f"ALTER TABLE users ADD COLUMN {col}")
+        except sqlite3.OperationalError:
+            pass  # column already exists
+    c.execute('''CREATE TABLE IF NOT EXISTS items
+                 (user_id INTEGER, item_type TEXT, quantity INTEGER,
+                  PRIMARY KEY (user_id, item_type))''')
+    conn.commit()
+    conn.close()
+
 init_db()
+migrate_db()
 
 GANGS = {
     "daltons": {"name": "Daltons Gang", "color": 0xFF0000, "emoji": "🔴"},
@@ -79,6 +97,25 @@ HEIST_QUESTIONS = [
     {"q": "Cowboy weapon?", "a": ["revolver", "colt", "six shooter"], "hints": ["Handheld gun"]},
     {"q": "What did cowboys ride?", "a": ["horse"], "hints": ["Four legs"]},
     {"q": "Wild West town?", "a": ["tombstone", "dodge city", "deadwood"], "hints": ["Gunfights"]}
+]
+
+# Dank Memer-style shop
+SHOP_ITEMS = {
+    "padlock": {"name": "Padlock", "price": 300, "emoji": "🔒",
+                "description": "Blocks one robbery attempt against you (passive)"},
+    "bounty_wash": {"name": "Bounty Wash", "price": 750, "emoji": "🧹",
+                    "description": "Clears $500 of bounty (use with !use)"},
+    "lawyer": {"name": "High-Priced Lawyer", "price": 2500, "emoji": "⚖️",
+               "description": "Clears ALL of your bounty (use with !use)"},
+}
+
+# Dank Memer-style crimes: (description, min_payout, max_payout, success_rate)
+CRIMES = [
+    ("picked a drunk cowboy's pocket", 50, 200, 0.70),
+    ("rustled cattle under moonlight", 100, 400, 0.60),
+    ("robbed the stagecoach", 200, 600, 0.55),
+    ("held up the saloon", 150, 500, 0.60),
+    ("cracked the bank vault", 500, 1500, 0.35),
 ]
 
 def get_user(user_id):
@@ -171,8 +208,8 @@ async def mira_intro(ctx):
 async def balance(ctx, member: discord.Member = None):
     member = member or ctx.author
     user = get_user(member.id)
-    embed = discord.Embed(title=f"💰 {member.display_name}", 
-        description=f"Cash: ${user[1]}\nGang: {user[2] or 'None'}\nRole: {user[3] or 'None'}\nBounty: ${user[4]}", 
+    embed = discord.Embed(title=f"💰 {member.display_name}",
+        description=f"💵 Wallet: ${user[1]}\n🏦 Bank: ${user[6]}\nGang: {user[2] or 'None'}\nRole: {user[3] or 'None'}\nBounty: ${user[4]}",
         color=0xFFD700)
     await ctx.send(embed=embed)
 
@@ -350,6 +387,20 @@ async def rob(ctx, member: discord.Member):
     if target[1] < 50:
         await ctx.send("❌ Too broke!")
         return
+    # Padlock blocks the robbery and gets consumed
+    conn = sqlite3.connect('mira_bot.db')
+    c = conn.cursor()
+    padlock = c.execute("SELECT quantity FROM items WHERE user_id=? AND item_type='padlock'",
+                        (member.id,)).fetchone()
+    if padlock and padlock[0] > 0:
+        c.execute("UPDATE items SET quantity = quantity - 1 WHERE user_id=? AND item_type='padlock'",
+                  (member.id,))
+        conn.commit()
+        conn.close()
+        add_bounty(ctx.author.id, 25)
+        await ctx.send(f"🔒 {member.display_name} had a padlock! Robbery blocked. (+$25 bounty)")
+        return
+    conn.close()
     if random.random() < 0.5:
         stolen = int(target[1] * random.uniform(0.1, 0.3))
         bounty = max(25, stolen // 5)
@@ -517,6 +568,23 @@ async def help(ctx):
             "all put a price on your head. Officers can `!arrest` wanted outlaws —\n"
             "clearing their bounty, fining 20% of their cash, and earning a reward.\n"
             "Check `!wanted` to see who's got a price on their head!"
+        ),
+        inline=False
+    )
+
+    # Dank Memer-style commands
+    embed.add_field(
+        name="🎰 Grind & Gamble",
+        value=(
+            "**!beg** - Beg for spare change\n"
+            "**!daily** - Daily reward (streaks pay more!)\n"
+            "**!crime** - Commit a crime (big risk, big reward)\n"
+            "**!gamble [amount]** - Double or nothing\n"
+            "**!slots [amount]** - Spin the slot machine\n"
+            "**!deposit [amount|all]** / **!withdraw [amount|all]** - Bank (safe from rob!)\n"
+            "**!bank** - Check wallet + bank\n"
+            "**!give [@member] [amount]** - Give money to someone\n"
+            "**!shop** / **!buy [item]** / **!use [item]** - General store"
         ),
         inline=False
     )
@@ -705,6 +773,261 @@ async def wanted(ctx):
     embed = discord.Embed(title="⭐ MOST WANTED", description="\n".join(lines), color=0xFF0000)
     embed.set_footer(text="Officers: use !arrest to collect!")
     await ctx.send(embed=embed)
+
+# ---------------- Dank Memer-style commands ----------------
+
+@bot.hybrid_command(name='beg')
+@commands.cooldown(1, 30, commands.BucketType.user)
+async def beg(ctx):
+    get_user(ctx.author.id)
+    roll = random.random()
+    if roll < 0.60:
+        amount = random.randint(10, 100)
+        update_money(ctx.author.id, amount)
+        giver = random.choice([
+            "a kind stranger tossed you", "an old prospector shared",
+            "a saloon dancer slipped you", "a traveling merchant gave you",
+        ])
+        await ctx.send(f"🤲 {giver} **${amount}**!")
+    elif roll < 0.80:
+        await ctx.send("🤲 Nobody spared a dime... tough times.")
+    elif roll < 0.90:
+        loss = random.randint(20, 50)
+        update_money(ctx.author.id, -loss)
+        await ctx.send(f"🤲 A pickpocket robbed YOU for **${loss}** while you were begging!")
+    else:
+        amount = random.randint(150, 300)
+        update_money(ctx.author.id, amount)
+        await ctx.send(f"🤲 A rich cattle baron took pity and handed you **${amount}**!")
+
+@bot.hybrid_command(name='daily')
+async def daily(ctx):
+    user = get_user(ctx.author.id)
+    now = int(time.time())
+    last = user[7] or 0
+    if now - last < 86400:
+        left = (86400 - (now - last)) // 3600
+        await ctx.send(f"⏳ You already claimed today! Come back in ~{left}h.")
+        return
+    streak = user[8] + 1 if now - last < 172800 else 1
+    reward = 500 + min(streak - 1, 6) * 100  # $500 day 1 → $1100 day 7, caps there
+    conn = sqlite3.connect('mira_bot.db')
+    c = conn.cursor()
+    c.execute("UPDATE users SET last_daily=?, daily_streak=?, money=money+? WHERE user_id=?",
+              (now, streak, reward, ctx.author.id))
+    conn.commit()
+    conn.close()
+    await ctx.send(f"🎁 Daily reward: **${reward}**! (Day {streak} streak 🔥)")
+
+@bot.hybrid_command(name='crime')
+@commands.cooldown(1, 300, commands.BucketType.user)
+async def crime(ctx):
+    get_user(ctx.author.id)
+    desc, lo, hi, rate = random.choice(CRIMES)
+    if random.random() < rate:
+        payout = random.randint(lo, hi)
+        bounty = max(25, payout // 4)
+        update_money(ctx.author.id, payout)
+        add_bounty(ctx.author.id, bounty)
+        await ctx.send(f"🔫 You {desc} and got away with **${payout}**! (+${bounty} bounty)")
+    else:
+        add_bounty(ctx.author.id, 75)
+        await ctx.send(f"🚨 You tried to {desc} but the sheriff was waiting! (+$75 bounty)")
+
+@bot.hybrid_command(name='gamble')
+@commands.cooldown(1, 15, commands.BucketType.user)
+async def gamble(ctx, amount: int):
+    if amount < 1:
+        await ctx.send("❌ Bet must be at least $1!")
+        return
+    user = get_user(ctx.author.id)
+    if user[1] < amount:
+        await ctx.send(f"❌ You only have ${user[1]} in your wallet!")
+        return
+    if random.random() < 0.45:
+        update_money(ctx.author.id, amount)
+        await ctx.send(f"🎲 **WINNER!** +${amount}")
+    else:
+        update_money(ctx.author.id, -amount)
+        await ctx.send(f"🎲 Snake eyes... lost **${amount}**.")
+
+@bot.hybrid_command(name='slots')
+@commands.cooldown(1, 15, commands.BucketType.user)
+async def slots(ctx, amount: int):
+    if amount < 1:
+        await ctx.send("❌ Bet must be at least $1!")
+        return
+    user = get_user(ctx.author.id)
+    if user[1] < amount:
+        await ctx.send(f"❌ You only have ${user[1]} in your wallet!")
+        return
+    faces = ["🍒", "⭐", "🔔", "💰", "🤠"]
+    reels = [random.choice(faces) for _ in range(3)]
+    shown = " | ".join(reels)
+    if reels[0] == reels[1] == reels[2]:
+        win = amount * 4
+        update_money(ctx.author.id, win)
+        await ctx.send(f"🎰 {shown}\n**JACKPOT!** +${win}")
+    elif reels[0] == reels[1] or reels[1] == reels[2] or reels[0] == reels[2]:
+        update_money(ctx.author.id, amount)
+        await ctx.send(f"🎰 {shown}\nPair! +${amount}")
+    else:
+        update_money(ctx.author.id, -amount)
+        await ctx.send(f"🎰 {shown}\nNo luck — lost **${amount}**.")
+
+@bot.hybrid_command(name='deposit')
+async def deposit(ctx, amount: str):
+    user = get_user(ctx.author.id)
+    if amount.lower() == "all":
+        amt = user[1]
+    else:
+        try:
+            amt = int(amount)
+        except ValueError:
+            await ctx.send("❌ Use a number or `all`!")
+            return
+        if amt < 1:
+            await ctx.send("❌ Amount must be at least $1!")
+            return
+    if amt == 0:
+        await ctx.send("❌ Your wallet is empty!")
+        return
+    if user[1] < amt:
+        await ctx.send(f"❌ You only have ${user[1]} in your wallet!")
+        return
+    conn = sqlite3.connect('mira_bot.db')
+    c = conn.cursor()
+    c.execute("UPDATE users SET money = money - ?, bank = bank + ? WHERE user_id = ?",
+              (amt, amt, ctx.author.id))
+    conn.commit()
+    conn.close()
+    await ctx.send(f"🏦 Deposited **${amt}**. Safe from robberies!")
+
+@bot.hybrid_command(name='withdraw')
+async def withdraw(ctx, amount: str):
+    user = get_user(ctx.author.id)
+    if amount.lower() == "all":
+        amt = user[6]
+    else:
+        try:
+            amt = int(amount)
+        except ValueError:
+            await ctx.send("❌ Use a number or `all`!")
+            return
+        if amt < 1:
+            await ctx.send("❌ Amount must be at least $1!")
+            return
+    if amt == 0:
+        await ctx.send("❌ Your bank is empty!")
+        return
+    if user[6] < amt:
+        await ctx.send(f"❌ You only have ${user[6]} in the bank!")
+        return
+    conn = sqlite3.connect('mira_bot.db')
+    c = conn.cursor()
+    c.execute("UPDATE users SET bank = bank - ?, money = money + ? WHERE user_id = ?",
+              (amt, amt, ctx.author.id))
+    conn.commit()
+    conn.close()
+    await ctx.send(f"🏦 Withdrew **${amt}** to your wallet.")
+
+@bot.hybrid_command(name='bank')
+async def bank_info(ctx, member: discord.Member = None):
+    member = member or ctx.author
+    user = get_user(member.id)
+    embed = discord.Embed(title=f"🏦 {member.display_name}'s Bank", color=0x00AA00)
+    embed.add_field(name="💵 Wallet", value=f"${user[1]}", inline=True)
+    embed.add_field(name="🏦 Bank", value=f"${user[6]}", inline=True)
+    embed.add_field(name="💎 Total", value=f"${user[1] + user[6]}", inline=True)
+    await ctx.send(embed=embed)
+
+@bot.hybrid_command(name='give', aliases=['share', 'pay'])
+async def give(ctx, member: discord.Member, amount: int):
+    if member.bot or member == ctx.author:
+        await ctx.send("❌ You can't give money to them!")
+        return
+    if amount < 1:
+        await ctx.send("❌ Amount must be at least $1!")
+        return
+    user = get_user(ctx.author.id)
+    if user[1] < amount:
+        await ctx.send(f"❌ You only have ${user[1]} in your wallet!")
+        return
+    get_user(member.id)
+    update_money(ctx.author.id, -amount)
+    update_money(member.id, amount)
+    await ctx.send(f"💸 {ctx.author.display_name} gave **${amount}** to {member.display_name}!")
+
+@bot.hybrid_command(name='shop')
+async def shop(ctx):
+    embed = discord.Embed(title="🏪 Frontier General Store", color=0x8B4513)
+    for key, item in SHOP_ITEMS.items():
+        embed.add_field(
+            name=f"{item['emoji']} {item['name']} — ${item['price']}",
+            value=f"`!buy {key}`\n{item['description']}",
+            inline=False,
+        )
+    await ctx.send(embed=embed)
+
+@bot.hybrid_command(name='buy')
+async def buy_item(ctx, item_type: str):
+    item_type = item_type.lower()
+    if item_type not in SHOP_ITEMS:
+        await ctx.send(f"❌ Choose: {', '.join(SHOP_ITEMS.keys())}")
+        return
+    item = SHOP_ITEMS[item_type]
+    user = get_user(ctx.author.id)
+    if user[1] < item['price']:
+        await ctx.send(f"❌ Need ${item['price']}! You have ${user[1]}.")
+        return
+    update_money(ctx.author.id, -item['price'])
+    conn = sqlite3.connect('mira_bot.db')
+    c = conn.cursor()
+    c.execute("INSERT INTO items VALUES (?, ?, ?) ON CONFLICT(user_id, item_type) DO UPDATE SET quantity = quantity + 1",
+              (ctx.author.id, item_type))
+    conn.commit()
+    conn.close()
+    await ctx.send(f"{item['emoji']} Bought **{item['name']}** for ${item['price']}!")
+
+@bot.hybrid_command(name='use')
+async def use_item(ctx, item_type: str):
+    item_type = item_type.lower()
+    if item_type not in SHOP_ITEMS:
+        await ctx.send(f"❌ Choose: {', '.join(SHOP_ITEMS.keys())}")
+        return
+    if item_type == "padlock":
+        await ctx.send("🔒 Padlocks work automatically — no need to use one!")
+        return
+    user = get_user(ctx.author.id)
+    conn = sqlite3.connect('mira_bot.db')
+    c = conn.cursor()
+    row = c.execute("SELECT quantity FROM items WHERE user_id=? AND item_type=?",
+                    (ctx.author.id, item_type)).fetchone()
+    if not row or row[0] < 1:
+        await ctx.send(f"❌ You don't own a {SHOP_ITEMS[item_type]['name']}! Check `!shop`.")
+        conn.close()
+        return
+    if item_type == "bounty_wash":
+        cleared = min(500, user[4])
+        if cleared <= 0:
+            await ctx.send("❌ You have no bounty to wash!")
+            conn.close()
+            return
+        c.execute("UPDATE users SET bounty = bounty - ? WHERE user_id = ?", (cleared, ctx.author.id))
+        msg = f"🧹 Washed **${cleared}** of bounty!"
+    elif item_type == "lawyer":
+        cleared = user[4]
+        if cleared <= 0:
+            await ctx.send("❌ You have no bounty — save your money!")
+            conn.close()
+            return
+        c.execute("UPDATE users SET bounty = 0 WHERE user_id = ?", (ctx.author.id,))
+        msg = f"⚖️ Your lawyer cleared your entire **${cleared}** bounty!"
+    c.execute("UPDATE items SET quantity = quantity - 1 WHERE user_id=? AND item_type=?",
+              (ctx.author.id, item_type))
+    conn.commit()
+    conn.close()
+    await ctx.send(msg)
 # Admin command - Only for owner (Your ID: 747474910850318437)
 @bot.hybrid_command(name='addmoney')
 async def add_money_admin(ctx, member: discord.Member = None, amount: int = None):
