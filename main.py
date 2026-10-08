@@ -101,6 +101,14 @@ def update_money(user_id, amount):
     conn.commit()
     conn.close()
 
+def add_bounty(user_id, amount):
+    """Raise a player's bounty. Crimes have consequences, partner."""
+    conn = sqlite3.connect('mira_bot.db')
+    c = conn.cursor()
+    c.execute("UPDATE users SET bounty = bounty + ? WHERE user_id = ?", (amount, user_id))
+    conn.commit()
+    conn.close()
+
 @bot.event
 async def on_ready():
     print("\n" + "="*60)
@@ -209,7 +217,15 @@ async def gang_info(ctx):
 @bot.hybrid_command(name='work')
 @commands.cooldown(1, 60, commands.BucketType.user)
 async def work(ctx):
-    jobs = [("mined gold", random.randint(20, 50)), ("herded cattle", random.randint(15, 40))]
+    jobs = [
+        ("mined gold", random.randint(20, 50)),
+        ("herded cattle", random.randint(15, 40)),
+        ("worked the saloon", random.randint(15, 35)),
+        ("fixed the railroad", random.randint(25, 55)),
+        ("delivered mail", random.randint(10, 30)),
+        ("broke wild horses", random.randint(20, 45)),
+        ("panned the river", random.randint(15, 40)),
+    ]
     job, pay = random.choice(jobs)
     update_money(ctx.author.id, pay)
     await ctx.send(f"💼 {job} → **${pay}**")
@@ -229,6 +245,7 @@ async def make_drug(ctx, drug_type: str, amount: int = 1):
         await ctx.send(f"❌ Need ${cost}!")
         return
     update_money(ctx.author.id, -cost)
+    add_bounty(ctx.author.id, 2 * amount)
     conn = sqlite3.connect('mira_bot.db')
     c = conn.cursor()
     c.execute("INSERT INTO drugs VALUES (?, ?, ?) ON CONFLICT(user_id, drug_type) DO UPDATE SET quantity = quantity + ?",
@@ -258,7 +275,8 @@ async def sell_drug(ctx, drug_type: str, amount: int = 1):
     conn.commit()
     conn.close()
     update_money(ctx.author.id, price)
-    await ctx.send(f"💰 Sold for **${price}**!")
+    add_bounty(ctx.author.id, 5 * amount)
+    await ctx.send(f"💰 Sold for **${price}**! (+${5 * amount} bounty)")
 
 @bot.hybrid_command(name='inventory', aliases=['inv'])
 async def inventory(ctx):
@@ -311,10 +329,15 @@ async def heist(ctx):
     if correct >= 2:
         reward = random.randint(500, 1500) // len(participants)
         for p in participants:
+            get_user(p.id)
             update_money(p.id, reward)
-        await ctx.send(f"🎉 SUCCESS! +${reward} each!")
+            add_bounty(p.id, 200)
+        await ctx.send(f"🎉 SUCCESS! +${reward} each! (+$200 bounty each)")
     else:
-        await ctx.send(f"❌ FAILED! {correct}/3")
+        for p in participants:
+            get_user(p.id)
+            add_bounty(p.id, 50)
+        await ctx.send(f"❌ FAILED! {correct}/3 (+$50 bounty — they saw your faces)")
 
 @bot.hybrid_command(name='rob')
 @commands.cooldown(1, 60, commands.BucketType.user)
@@ -322,17 +345,21 @@ async def rob(ctx, member: discord.Member):
     if member.bot or member == ctx.author:
         await ctx.send("❌ You can't rob them, partner!")
         return
+    get_user(ctx.author.id)
     target = get_user(member.id)
     if target[1] < 50:
         await ctx.send("❌ Too broke!")
         return
     if random.random() < 0.5:
         stolen = int(target[1] * random.uniform(0.1, 0.3))
+        bounty = max(25, stolen // 5)
         update_money(ctx.author.id, stolen)
         update_money(member.id, -stolen)
-        await ctx.send(f"💰 Stole ${stolen}!")
+        add_bounty(ctx.author.id, bounty)
+        await ctx.send(f"💰 Stole ${stolen}! (+${bounty} bounty)")
     else:
-        await ctx.send("❌ Failed!")
+        add_bounty(ctx.author.id, 25)
+        await ctx.send("❌ Failed! (+$25 bounty — attempted robbery)")
 
 @bot.hybrid_command(name='duel')
 async def duel(ctx, member: discord.Member, amount: int):
@@ -371,12 +398,33 @@ async def arrest(ctx, member: discord.Member):
     if user[2] != 'officers':
         await ctx.send("❌ Officers only!")
         return
+    if member.bot or member == ctx.author:
+        await ctx.send("❌ You can't arrest them, partner!")
+        return
+    target = get_user(member.id)
+    if target[4] <= 0:
+        await ctx.send(f"❌ {member.display_name} is clean — no bounty!")
+        return
+    bounty = target[4]
+    fine = int(target[1] * 0.2)
+    reward = 50 + int(bounty * 0.1)
+    conn = sqlite3.connect('mira_bot.db')
+    c = conn.cursor()
+    c.execute("UPDATE users SET bounty = 0, arrests = arrests + 1, money = MAX(money - ?, 0) WHERE user_id = ?",
+              (fine, member.id))
+    conn.commit()
+    conn.close()
+    update_money(ctx.author.id, reward)
     timeout_mins = random.randint(5, 20)
     try:
         await member.timeout(timedelta(minutes=timeout_mins), reason="Arrested")
-        await ctx.send(f"👮 Arrested {member.mention} for **{timeout_mins} mins**!")
-    except:
-        await ctx.send("❌ Can't arrest!")
+        await ctx.send(f"👮 Arrested {member.mention} for **{timeout_mins} mins**!\n"
+                       f"💰 Fine: ${fine} | ⭐ Bounty cleared: ${bounty}\n"
+                       f"🎖️ Officer reward: **${reward}**")
+    except Exception:
+        await ctx.send(f"👮 {member.mention} fined **${fine}**, bounty cleared (**${bounty}**)!\n"
+                       f"🎖️ Officer reward: **${reward}**\n"
+                       f"⚠️ Timeout failed — check my permissions!")
 
 @bot.hybrid_command(name='assignrole')
 async def assign_role(ctx, member: discord.Member, role: str):
@@ -453,8 +501,22 @@ async def help(ctx):
             "**!heist** - Rob the bank with your gang (risky business!)\n"
             "**!rob [@member]** - Attempt to rob another player\n"
             "**!duel [@member] [amount]** - Challenge someone to a duel\n"
-            "**!arrest [@member]** - Arrest outlaws (Officers only)\n"
-            "**!profile** - View your outlaw profile"
+            "**!arrest [@member]** - Arrest wanted outlaws (Officers only)\n"
+            "**!profile** - View your outlaw profile\n"
+            "**!leaderboard** - Richest players\n"
+            "**!wanted** - Most wanted outlaws"
+        ),
+        inline=False
+    )
+
+    # Bounty system explainer
+    embed.add_field(
+        name="⭐ Bounty System",
+        value=(
+            "Crimes raise your bounty: robbing, heists, and trading contraband\n"
+            "all put a price on your head. Officers can `!arrest` wanted outlaws —\n"
+            "clearing their bounty, fining 20% of their cash, and earning a reward.\n"
+            "Check `!wanted` to see who's got a price on their head!"
         ),
         inline=False
     )
@@ -605,6 +667,43 @@ async def profile(ctx, member: discord.Member = None):
     embed.add_field(name="🎭 Role", value=user[3] or "None", inline=True)
     embed.add_field(name="⭐ Bounty", value=f"${user[4]}", inline=True)
     embed.add_field(name="👮 Arrests", value=str(user[5]), inline=True)
+    await ctx.send(embed=embed)
+
+@bot.hybrid_command(name='leaderboard', aliases=['lb', 'rich'])
+async def leaderboard(ctx):
+    conn = sqlite3.connect('mira_bot.db')
+    c = conn.cursor()
+    rows = c.execute("SELECT user_id, money FROM users ORDER BY money DESC LIMIT 10").fetchall()
+    conn.close()
+    if not rows:
+        await ctx.send("❌ No outlaws yet!")
+        return
+    medals = ["🥇", "🥈", "🥉"]
+    lines = []
+    for i, (uid, money) in enumerate(rows):
+        member = ctx.guild.get_member(uid) if ctx.guild else None
+        name = member.display_name if member else f"User {uid}"
+        medal = medals[i] if i < 3 else f"**{i + 1}.**"
+        lines.append(f"{medal} {name} — ${money}")
+    embed = discord.Embed(title="💰 Frontier Rich List", description="\n".join(lines), color=0xFFD700)
+    await ctx.send(embed=embed)
+
+@bot.hybrid_command(name='wanted')
+async def wanted(ctx):
+    conn = sqlite3.connect('mira_bot.db')
+    c = conn.cursor()
+    rows = c.execute("SELECT user_id, bounty FROM users WHERE bounty > 0 ORDER BY bounty DESC LIMIT 10").fetchall()
+    conn.close()
+    if not rows:
+        await ctx.send("⭐ No wanted outlaws — the frontier is peaceful... for now.")
+        return
+    lines = []
+    for i, (uid, bounty) in enumerate(rows, 1):
+        member = ctx.guild.get_member(uid) if ctx.guild else None
+        name = member.display_name if member else f"User {uid}"
+        lines.append(f"**{i}.** 🤠 {name} — **${bounty}** bounty")
+    embed = discord.Embed(title="⭐ MOST WANTED", description="\n".join(lines), color=0xFF0000)
+    embed.set_footer(text="Officers: use !arrest to collect!")
     await ctx.send(embed=embed)
 # Admin command - Only for owner (Your ID: 747474910850318437)
 @bot.hybrid_command(name='addmoney')
