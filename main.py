@@ -217,6 +217,9 @@ async def work(ctx):
 @bot.hybrid_command(name='makedrug')
 async def make_drug(ctx, drug_type: str, amount: int = 1):
     drug_type = drug_type.lower()
+    if amount < 1:
+        await ctx.send("❌ Amount must be at least 1!")
+        return
     if drug_type not in DRUGS:
         await ctx.send(f"❌ Choose: {', '.join(DRUGS.keys())}")
         return
@@ -237,6 +240,9 @@ async def make_drug(ctx, drug_type: str, amount: int = 1):
 @bot.hybrid_command(name='selldrug')
 async def sell_drug(ctx, drug_type: str, amount: int = 1):
     drug_type = drug_type.lower()
+    if amount < 1:
+        await ctx.send("❌ Amount must be at least 1!")
+        return
     if drug_type not in DRUGS:
         await ctx.send(f"❌ Choose: {', '.join(DRUGS.keys())}")
         return
@@ -332,6 +338,9 @@ async def rob(ctx, member: discord.Member):
 async def duel(ctx, member: discord.Member, amount: int):
     if member.bot or member == ctx.author:
         await ctx.send("❌ You can't duel them, partner!")
+        return
+    if amount < 1:
+        await ctx.send("❌ Bet must be at least $1!")
         return
     user = get_user(ctx.author.id)
     target = get_user(member.id)
