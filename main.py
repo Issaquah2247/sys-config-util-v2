@@ -132,16 +132,16 @@ async def on_ready():
     print("  !buyhouse [type] - Purchase frontier property")
     print("  !buyhorse [type] - Buy a Wild West horse")
     print("  !property - View your properties and horses")
-print("  Houses: tent, cabin, ranch, saloon, manor")
-print(" Horses: mare, mustang, thoroughbred, warhorse, arabian")
-print("  !arrest [@member] - Arrest outlaws (Officers only)")
-print("\n💎 Admin Commands (Owner Only):")
-print("  !addmoney [@member] [amount] - Add money to a user")
-print(" !addmoney [amount] - Add money to yourself")
-print("\n" + "="*60)
-                
+    print("  Houses: tent, cabin, ranch, saloon, manor")
+    print(" Horses: mare, mustang, thoroughbred, warhorse, arabian")
+    print("  !arrest [@member] - Arrest outlaws (Officers only)")
+    print("\n💎 Admin Commands (Owner Only):")
+    print("  !addmoney [@member] [amount] - Add money to a user")
+    print(" !addmoney [amount] - Add money to yourself")
+    print("\n" + "="*60)
+
     # Sync slash commands
-        await bot.tree.sync()
+    await bot.tree.sync()
     print("🔄 Slash commands synced!")
     print("✅ BOT IS ONLINE AND READY!".center(60))
     print("="*60 + "\n")
@@ -149,7 +149,7 @@ print("\n" + "="*60)
 async def mira_intro(ctx):
     embed = discord.Embed(title="🤠 Howdy! I'm Mira!", 
         description="Short gal with curly brown hair running the Wild West!\n\n"
-                    @bot@bot"**Commands:** !balance, !joinggang, !work, !makedrug, !selldrug, !heist, !rob, !duel, !arrest",
+                    "**Commands:** !balance, !joinggang, !work, !makedrug, !selldrug, !heist, !rob, !duel, !arrest",
         color=0xD4AF37)
     await ctx.send(embed=embed)
 
