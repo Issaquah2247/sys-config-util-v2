@@ -7,6 +7,7 @@
 import discord
 from discord.ext import commands
 from discord import app_commands
+from dotenv import load_dotenv
 import os
 import random
 import asyncio
@@ -1052,18 +1053,60 @@ async def add_money_admin(ctx, member: discord.Member = None, amount: int = None
         update_money(member.id, amount)
         await ctx.send(f"💰 Added **${amount}** to {member.mention}'s account!")
 
+def show_splash():
+    print()
+    print("=" * 64)
+    print("  ███╗   ███╗██╗██████╗  █████╗ ")
+    print("  ████╗ ████║██║██╔══██╗██╔══██╗")
+    print("  ██╔████╔██║██║██████╔╝███████║")
+    print("  ██║╚██╔╝██║██║██╔══██╗██╔══██║")
+    print("  ██║ ╚═╝ ██║██║██║  ██║██║  ██║")
+    print("  ╚═╝     ╚═╝╚═╝╚═╝  ╚═╝╚═╝  ╚═╝")
+    print("  🤠 Wild West Discord Bot")
+    print("=" * 64)
+    print("  📊 STATS")
+    print(f"  • Commands loaded : {len(bot.commands)}")
+    print(f"  • Gangs           : {len(GANGS)} ({', '.join(GANGS)})")
+    print(f"  • Heist questions : {len(HEIST_QUESTIONS)}")
+    print(f"  • Crimes          : {len(CRIMES)}")
+    print(f"  • Shop items      : {len(SHOP_ITEMS)}")
+    print(f"  • Jobs            : 7")
+    print(f"  • Database        : mira_bot.db ✓")
+    print(f"  • discord.py      : v{discord.__version__}")
+    print("=" * 64)
+    print()
+
+
 if __name__ == '__main__':
+    load_dotenv()
+    show_splash()
     TOKEN = os.getenv('DISCORD_TOKEN')
     if not TOKEN:
-        print('Error: DISCORD_TOKEN not found!')
-        print('Copy .env.example to .env and paste your bot token in it.')
-    else:
+        print("🔑 No Discord token found.\n")
+        print("Get one at: https://discord.com/developers/applications")
+        print("→ your app → Bot → Reset Token → copy it\n")
         try:
-            bot.run(TOKEN)
-        except discord.errors.PrivilegedIntentsRequired:
-            print('\n❌ PRIVILEGED INTENTS NOT ENABLED!')
-            print('Go to https://discord.com/developers/applications')
-            print('→ your app → Bot → turn ON "MESSAGE CONTENT INTENT"')
-            print('and "SERVER MEMBERS INTENT", then restart the bot.')
-        except discord.errors.LoginFailure:
-            print('\n❌ Invalid Discord token! Double-check your DISCORD_TOKEN.')
+            TOKEN = input("Paste your Discord bot token here (or press Enter to quit): ").strip()
+        except EOFError:
+            TOKEN = ""
+        if not TOKEN:
+            print("\nNo token provided. See you on the frontier, partner! 🤠")
+            raise SystemExit(1)
+        try:
+            save = input("Save this token to .env for next time? (Y/n): ").strip().lower()
+        except EOFError:
+            save = "n"
+        if save in ("", "y", "yes"):
+            with open(".env", "w") as f:
+                f.write(f"DISCORD_TOKEN={TOKEN}\n")
+            print("✅ Token saved to .env — you won't be asked again.\n")
+    print("🤠 Saddling up... connecting to Discord.\n")
+    try:
+        bot.run(TOKEN)
+    except discord.errors.PrivilegedIntentsRequired:
+        print('\n❌ PRIVILEGED INTENTS NOT ENABLED!')
+        print('Go to https://discord.com/developers/applications')
+        print('→ your app → Bot → turn ON "MESSAGE CONTENT INTENT"')
+        print('and "SERVER MEMBERS INTENT", then restart the bot.')
+    except discord.errors.LoginFailure:
+        print('\n❌ Invalid Discord token! Double-check your DISCORD_TOKEN.')
