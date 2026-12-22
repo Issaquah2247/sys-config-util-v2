@@ -9,24 +9,60 @@ from discord.ext import commands
 from discord import app_commands
 from dotenv import load_dotenv
 import os
+import sys
+import json
 import random
 import asyncio
 import time
 from datetime import timedelta
 import sqlite3
 
+try:
+    from google import genai
+    HAS_GENAI = True
+except ImportError:
+    HAS_GENAI = False
+
+# ---------------- Bot configuration ----------------
+# Editable from the startup settings screen, saved to bot_config.json
+CONFIG_DEFAULTS = {
+    "prefix": "!",
+    "starting_money": 100,
+    "work_cooldown": 60,
+    "rob_cooldown": 60,
+    "beg_cooldown": 30,
+    "crime_cooldown": 300,
+    "gamble_cooldown": 15,
+    "slots_cooldown": 15,
+    "gamble_win_rate": 0.45,
+    "gemini_enabled": False,  # kill switch: Mira's AI brain stays off unless YOU enable it
+}
+CONFIG = dict(CONFIG_DEFAULTS)
+if os.path.exists("bot_config.json"):
+    try:
+        with open("bot_config.json") as f:
+            CONFIG.update(json.load(f))
+    except Exception:
+        pass
+
+
+def save_config():
+    with open("bot_config.json", "w") as f:
+        json.dump(CONFIG, f, indent=2)
+
 intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True
 intents.guilds = True
 
-bot = commands.Bot(command_prefix='!', intents=intents, help_command=None)
+bot = commands.Bot(command_prefix=CONFIG["prefix"], intents=intents, help_command=None)
 
 def init_db():
     conn = sqlite3.connect('mira_bot.db')
     c = conn.cursor()
-    c.execute('''CREATE TABLE IF NOT EXISTS users
-                 (user_id INTEGER PRIMARY KEY, money INTEGER DEFAULT 100,
+    # New players start with the configured starting money
+    c.execute(f'''CREATE TABLE IF NOT EXISTS users
+                 (user_id INTEGER PRIMARY KEY, money INTEGER DEFAULT {int(CONFIG["starting_money"])},
                   gang TEXT, role TEXT, bounty INTEGER DEFAULT 0, arrests INTEGER DEFAULT 0,
                   bank INTEGER DEFAULT 0, last_daily INTEGER DEFAULT 0, daily_streak INTEGER DEFAULT 0)''')
     c.execute('''CREATE TABLE IF NOT EXISTS drugs
@@ -105,9 +141,9 @@ SHOP_ITEMS = {
     "padlock": {"name": "Padlock", "price": 300, "emoji": "🔒",
                 "description": "Blocks one robbery attempt against you (passive)"},
     "bounty_wash": {"name": "Bounty Wash", "price": 750, "emoji": "🧹",
-                    "description": "Clears $500 of bounty (use with !use)"},
+                    "description": f"Clears $500 of bounty (use with {CONFIG['prefix']}use)"},
     "lawyer": {"name": "High-Priced Lawyer", "price": 2500, "emoji": "⚖️",
-               "description": "Clears ALL of your bounty (use with !use)"},
+               "description": f"Clears ALL of your bounty (use with {CONFIG['prefix']}use)"},
 }
 
 # Dank Memer-style crimes: (description, min_payout, max_payout, success_rate)
@@ -163,7 +199,7 @@ async def on_ready():
     print("  !help - Complete command guide")
     print("  !balance or !bal - Check cash and stats")
     print("\n🎯 Gang Commands:")
-    print("  !joingang [gang] - Join a gang")
+    print(f"  {CONFIG['prefix']}joingang [gang] - Join a gang")
     print("    Available: daltons, wildbunch, josie, officers, bankers")
     print("  !assignrole [@member] [role] - Assign roles (Leader only)")
     print("\n💰 Economy Commands:")
@@ -197,13 +233,48 @@ async def on_command_error(ctx, error):
     if isinstance(error, commands.CommandOnCooldown):
         await ctx.send(f"⏳ Slow down, partner! Try again in {error.retry_after:.0f}s.")
 
+def ask_mira(api_key, message):
+    """Ask Gemini-powered Mira something. Runs in a thread so it never blocks the bot."""
+    client = genai.Client(api_key=api_key)
+    resp = client.models.generate_content(
+        model="gemini-2.0-flash",
+        contents=(
+            "You are Mira, a sassy Wild West saloon owner — a short gal with curly brown hair "
+            "who runs the whole frontier town. You're playful, bold, a little flirty, and full of "
+            "western slang (howdy, partner, reckon, yeehaw). You run an economy game with gangs, "
+            "heists, robberies, bounties, and a general store. Keep replies under 60 words. "
+            "Never break character. Never mention you're an AI.\n\n"
+            f"A cowpoke says to you: {message}"
+        ),
+    )
+    return resp.text.strip()
+
 @bot.hybrid_command(name='mira')
-async def mira_intro(ctx):
-    embed = discord.Embed(title="🤠 Howdy! I'm Mira!", 
-        description="Short gal with curly brown hair running the Wild West!\n\n"
-                    "**Commands:** !balance, !joingang, !work, !makedrug, !selldrug, !heist, !rob, !duel, !arrest",
-        color=0xD4AF37)
-    await ctx.send(embed=embed)
+@commands.cooldown(1, 10, commands.BucketType.user)
+async def mira_intro(ctx, *, message: str = None):
+    if not message:
+        p = CONFIG["prefix"]
+        embed = discord.Embed(title="🤠 Howdy! I'm Mira!",
+            description="Short gal with curly brown hair running the Wild West!\n\n"
+                        f"**Commands:** {p}balance, {p}joingang, {p}work, {p}makedrug, {p}selldrug, {p}heist, {p}rob, {p}duel, {p}arrest\n\n"
+                        f"Psst... talk to me with `{p}mira <message>` 💬",
+            color=0xD4AF37)
+        await ctx.send(embed=embed)
+        return
+    api_key = os.getenv('GEMINI_API_KEY')
+    if not CONFIG.get("gemini_enabled"):
+        await ctx.send("🧠 Mira's brain is switched off! Only the boss can flip it on in the bot's startup settings.")
+        return
+    if not api_key or not HAS_GENAI:
+        await ctx.send("🧠 My brain's enabled but the key isn't installed! The boss needs to add a `GEMINI_API_KEY` to the `.env` file.")
+        return
+    async with ctx.typing():
+        try:
+            reply = await asyncio.to_thread(ask_mira, api_key, message)
+        except Exception:
+            await ctx.send("🤠 Whoa, my tongue got all twisted up. Try talkin' to me again in a bit, sugar.")
+            return
+    await ctx.send(f"🤠 **Mira:** {reply[:1800]}")
 
 @bot.hybrid_command(name='balance', aliases=['bal'])
 async def balance(ctx, member: discord.Member = None):
@@ -244,7 +315,7 @@ async def leave_gang(ctx):
 async def gang_info(ctx):
     user = get_user(ctx.author.id)
     if not user[2]:
-        await ctx.send("❌ You're not in a gang! Join one with `!joingang`.")
+        await ctx.send(f"❌ You're not in a gang! Join one with `{CONFIG['prefix']}joingang`.")
         return
     gang = GANGS[user[2]]
     embed = discord.Embed(title=f"{gang['emoji']} {gang['name']}", color=gang['color'])
@@ -253,7 +324,7 @@ async def gang_info(ctx):
     await ctx.send(embed=embed)
 
 @bot.hybrid_command(name='work')
-@commands.cooldown(1, 60, commands.BucketType.user)
+@commands.cooldown(1, CONFIG["work_cooldown"], commands.BucketType.user)
 async def work(ctx):
     jobs = [
         ("mined gold", random.randint(20, 50)),
@@ -324,7 +395,7 @@ async def inventory(ctx):
                       (ctx.author.id,)).fetchall()
     conn.close()
     if not drugs:
-        await ctx.send("🎒 Your saddlebags are empty! Craft goods with `!makedrug`.")
+        await ctx.send(f"🎒 Your saddlebags are empty! Craft goods with `{CONFIG['prefix']}makedrug`.")
         return
     lines = [f"🧪 **{DRUGS[d[0]]['name']}** x{d[1]}" for d in drugs]
     embed = discord.Embed(title=f"🎒 {ctx.author.display_name}'s Inventory",
@@ -378,7 +449,7 @@ async def heist(ctx):
         await ctx.send(f"❌ FAILED! {correct}/3 (+$50 bounty — they saw your faces)")
 
 @bot.hybrid_command(name='rob')
-@commands.cooldown(1, 60, commands.BucketType.user)
+@commands.cooldown(1, CONFIG["rob_cooldown"], commands.BucketType.user)
 async def rob(ctx, member: discord.Member):
     if member.bot or member == ctx.author:
         await ctx.send("❌ You can't rob them, partner!")
@@ -497,6 +568,7 @@ async def assign_role(ctx, member: discord.Member, role: str):
 @bot.hybrid_command()
 async def help(ctx):
     """Display all available commands and bot information"""
+    p = CONFIG["prefix"]
     embed = discord.Embed(
         title="🤠 Howdy, Partner! - Mira's Command Guide",
         description="Howdy, partner! I'm Mira, your Wild West companion. Join a gang, rob banks, trade contraband, and build your fortune in the frontier!",
@@ -514,10 +586,10 @@ async def help(ctx):
     embed.add_field(
         name="🎯 Gang Commands",
         value=(
-            "**!joingang [gang]** - Join one of the frontier gangs\n"
+            f"**{p}joingang [gang]** - Join one of the frontier gangs\n"
             "Available: `daltons`, `wildbunch`, `josie`, `officers`, `bankers`\n\n"
-            "**!leavegang** - Leave your current gang\n"
-            "**!ganginfo** - See your gang's details"
+            f"**{p}leavegang** - Leave your current gang\n"
+            f"**{p}ganginfo** - See your gang's details"
         ),
         inline=False
     )
@@ -526,7 +598,7 @@ async def help(ctx):
     embed.add_field(
         name="🎭 Role System",
         value=(
-            "**!assignrole [@member] [role]** - Assign roles (Leader only)\n"
+            f"**{p}assignrole [@member] [role]** - Assign roles (Leader only)\n"
             "Roles: `Leader`, `Planner`, `Muscle`, `Robber`, `Horse Manager`, `Town Drunk`, `Weapons Master`, `Medic`"
         ),
         inline=False
@@ -536,11 +608,11 @@ async def help(ctx):
     embed.add_field(
         name="💰 Economy & Trading",
         value=(
-            "**!balance** - Check your cash stash\n"
-            "**!work** - Earn money from jobs (1 min cooldown)\n"
-            "**!makedrug [type] [amount]** - Craft goods\n"
-            "**!selldrug [type] [amount]** - Sell your goods\n"
-            "**!inventory** - Check your supplies\n"
+            f"**{p}balance** - Check your cash stash\n"
+            f"**{p}work** - Earn money from jobs (1 min cooldown)\n"
+            f"**{p}makedrug [type] [amount]** - Craft goods\n"
+            f"**{p}selldrug [type] [amount]** - Sell your goods\n"
+            f"**{p}inventory** - Check your supplies\n"
             "Available goods: `opium`, `whiskey`, `tobacco`"
         ),
         inline=False
@@ -550,13 +622,13 @@ async def help(ctx):
     embed.add_field(
         name="🏦 Actions & Heists",
         value=(
-            "**!heist** - Rob the bank with your gang (risky business!)\n"
-            "**!rob [@member]** - Attempt to rob another player\n"
-            "**!duel [@member] [amount]** - Challenge someone to a duel\n"
-            "**!arrest [@member]** - Arrest wanted outlaws (Officers only)\n"
-            "**!profile** - View your outlaw profile\n"
-            "**!leaderboard** - Richest players\n"
-            "**!wanted** - Most wanted outlaws"
+            f"**{p}heist** - Rob the bank with your gang (risky business!)\n"
+            f"**{p}rob [@member]** - Attempt to rob another player\n"
+            f"**{p}duel [@member] [amount]** - Challenge someone to a duel\n"
+            f"**{p}arrest [@member]** - Arrest wanted outlaws (Officers only)\n"
+            f"**{p}profile** - View your outlaw profile\n"
+            f"**{p}leaderboard** - Richest players\n"
+            f"**{p}wanted** - Most wanted outlaws"
         ),
         inline=False
     )
@@ -566,9 +638,9 @@ async def help(ctx):
         name="⭐ Bounty System",
         value=(
             "Crimes raise your bounty: robbing, heists, and trading contraband\n"
-            "all put a price on your head. Officers can `!arrest` wanted outlaws —\n"
+            f"all put a price on your head. Officers can `{p}arrest` wanted outlaws —\n"
             "clearing their bounty, fining 20% of their cash, and earning a reward.\n"
-            "Check `!wanted` to see who's got a price on their head!"
+            f"Check `{p}wanted` to see who's got a price on their head!"
         ),
         inline=False
     )
@@ -577,15 +649,15 @@ async def help(ctx):
     embed.add_field(
         name="🎰 Grind & Gamble",
         value=(
-            "**!beg** - Beg for spare change\n"
-            "**!daily** - Daily reward (streaks pay more!)\n"
-            "**!crime** - Commit a crime (big risk, big reward)\n"
-            "**!gamble [amount]** - Double or nothing\n"
-            "**!slots [amount]** - Spin the slot machine\n"
-            "**!deposit [amount|all]** / **!withdraw [amount|all]** - Bank (safe from rob!)\n"
-            "**!bank** - Check wallet + bank\n"
-            "**!give [@member] [amount]** - Give money to someone\n"
-            "**!shop** / **!buy [item]** / **!use [item]** - General store"
+            f"**{p}beg** - Beg for spare change\n"
+            f"**{p}daily** - Daily reward (streaks pay more!)\n"
+            f"**{p}crime** - Commit a crime (big risk, big reward)\n"
+            f"**{p}gamble [amount]** - Double or nothing\n"
+            f"**{p}slots [amount]** - Spin the slot machine\n"
+            f"**{p}deposit [amount|all]** / **{p}withdraw [amount|all]** - Bank (safe from rob!)\n"
+            f"**{p}bank** - Check wallet + bank\n"
+            f"**{p}give [@member] [amount]** - Give money to someone\n"
+            f"**{p}shop** / **{p}buy [item]** / **{p}use [item]** - General store"
         ),
         inline=False
     )
@@ -594,12 +666,12 @@ async def help(ctx):
     embed.add_field(
         name="🏠 Property & Horses",
         value=(
-            "**!buyhouse [type]** - Purchase frontier property\n"
+            f"**{p}buyhouse [type]** - Purchase frontier property\n"
             "Types: `tent`, `cabin`, `ranch`, `saloon`, `manor`\n\n"
-            "**!buyhorse [type]** - Buy a Wild West horse\n"
+            f"**{p}buyhorse [type]** - Buy a Wild West horse\n"
             "Types: `mare`, `mustang`, `thoroughbred`, `warhorse`, `arabian`\n\n"
-            "**!sellhorse** - Sell your horse (50% back)\n"
-            "**!property** - View your properties and horses"
+            f"**{p}sellhorse** - Sell your horse (50% back)\n"
+            f"**{p}property** - View your properties and horses"
         ),
         inline=False
     )
@@ -772,13 +844,13 @@ async def wanted(ctx):
         name = member.display_name if member else f"User {uid}"
         lines.append(f"**{i}.** 🤠 {name} — **${bounty}** bounty")
     embed = discord.Embed(title="⭐ MOST WANTED", description="\n".join(lines), color=0xFF0000)
-    embed.set_footer(text="Officers: use !arrest to collect!")
+    embed.set_footer(text=f"Officers: use {CONFIG['prefix']}arrest to collect!")
     await ctx.send(embed=embed)
 
 # ---------------- Dank Memer-style commands ----------------
 
 @bot.hybrid_command(name='beg')
-@commands.cooldown(1, 30, commands.BucketType.user)
+@commands.cooldown(1, CONFIG["beg_cooldown"], commands.BucketType.user)
 async def beg(ctx):
     get_user(ctx.author.id)
     roll = random.random()
@@ -821,7 +893,7 @@ async def daily(ctx):
     await ctx.send(f"🎁 Daily reward: **${reward}**! (Day {streak} streak 🔥)")
 
 @bot.hybrid_command(name='crime')
-@commands.cooldown(1, 300, commands.BucketType.user)
+@commands.cooldown(1, CONFIG["crime_cooldown"], commands.BucketType.user)
 async def crime(ctx):
     get_user(ctx.author.id)
     desc, lo, hi, rate = random.choice(CRIMES)
@@ -836,7 +908,7 @@ async def crime(ctx):
         await ctx.send(f"🚨 You tried to {desc} but the sheriff was waiting! (+$75 bounty)")
 
 @bot.hybrid_command(name='gamble')
-@commands.cooldown(1, 15, commands.BucketType.user)
+@commands.cooldown(1, CONFIG["gamble_cooldown"], commands.BucketType.user)
 async def gamble(ctx, amount: int):
     if amount < 1:
         await ctx.send("❌ Bet must be at least $1!")
@@ -845,7 +917,7 @@ async def gamble(ctx, amount: int):
     if user[1] < amount:
         await ctx.send(f"❌ You only have ${user[1]} in your wallet!")
         return
-    if random.random() < 0.45:
+    if random.random() < CONFIG["gamble_win_rate"]:
         update_money(ctx.author.id, amount)
         await ctx.send(f"🎲 **WINNER!** +${amount}")
     else:
@@ -853,7 +925,7 @@ async def gamble(ctx, amount: int):
         await ctx.send(f"🎲 Snake eyes... lost **${amount}**.")
 
 @bot.hybrid_command(name='slots')
-@commands.cooldown(1, 15, commands.BucketType.user)
+@commands.cooldown(1, CONFIG["slots_cooldown"], commands.BucketType.user)
 async def slots(ctx, amount: int):
     if amount < 1:
         await ctx.send("❌ Bet must be at least $1!")
@@ -965,7 +1037,7 @@ async def shop(ctx):
     for key, item in SHOP_ITEMS.items():
         embed.add_field(
             name=f"{item['emoji']} {item['name']} — ${item['price']}",
-            value=f"`!buy {key}`\n{item['description']}",
+            value=f"`{CONFIG['prefix']}buy {key}`\n{item['description']}",
             inline=False,
         )
     await ctx.send(embed=embed)
@@ -1005,7 +1077,7 @@ async def use_item(ctx, item_type: str):
     row = c.execute("SELECT quantity FROM items WHERE user_id=? AND item_type=?",
                     (ctx.author.id, item_type)).fetchone()
     if not row or row[0] < 1:
-        await ctx.send(f"❌ You don't own a {SHOP_ITEMS[item_type]['name']}! Check `!shop`.")
+        await ctx.send(f"❌ You don't own a {SHOP_ITEMS[item_type]['name']}! Check `{CONFIG['prefix']}shop`.")
         conn.close()
         return
     if item_type == "bounty_wash":
@@ -1053,18 +1125,43 @@ async def add_money_admin(ctx, member: discord.Member = None, amount: int = None
         update_money(member.id, amount)
         await ctx.send(f"💰 Added **${amount}** to {member.mention}'s account!")
 
+def clear_screen():
+    os.system('cls' if os.name == 'nt' else 'clear')
+
+
+def pause(msg="Press Enter to continue..."):
+    try:
+        input(msg)
+    except EOFError:
+        pass
+
+
 def show_splash():
+    """Screen 1: pure splash, no stats."""
+    clear_screen()
     print()
     print("=" * 64)
+    print()
     print("  ███╗   ███╗██╗██████╗  █████╗ ")
     print("  ████╗ ████║██║██╔══██╗██╔══██╗")
     print("  ██╔████╔██║██║██████╔╝███████║")
     print("  ██║╚██╔╝██║██║██╔══██╗██╔══██║")
     print("  ██║ ╚═╝ ██║██║██║  ██║██║  ██║")
     print("  ╚═╝     ╚═╝╚═╝╚═╝  ╚═╝╚═╝  ╚═╝")
-    print("  🤠 Wild West Discord Bot")
+    print()
+    print("           🤠  WILD WEST DISCORD BOT  🤠")
+    print()
     print("=" * 64)
-    print("  📊 STATS")
+    print()
+    pause()
+
+
+def show_stats():
+    """Screen 2: live stats dashboard."""
+    clear_screen()
+    print()
+    print("  📊 MIRA BOT — STATS")
+    print("  " + "-" * 40)
     print(f"  • Commands loaded : {len(bot.commands)}")
     print(f"  • Gangs           : {len(GANGS)} ({', '.join(GANGS)})")
     print(f"  • Heist questions : {len(HEIST_QUESTIONS)}")
@@ -1073,13 +1170,87 @@ def show_splash():
     print(f"  • Jobs            : 7")
     print(f"  • Database        : mira_bot.db ✓")
     print(f"  • discord.py      : v{discord.__version__}")
-    print("=" * 64)
+    g_on = CONFIG.get("gemini_enabled") and HAS_GENAI and os.getenv("GEMINI_API_KEY")
+    print(f"  • Gemini AI       : {'✅ enabled' if g_on else '❌ disabled'}")
     print()
+    pause()
+
+
+def show_settings():
+    """Screen 3: view and edit settings."""
+    while True:
+        clear_screen()
+        print()
+        print("  ⚙️  MIRA BOT — SETTINGS")
+        print("  " + "-" * 40)
+        print(f"  1. Command prefix   : {CONFIG['prefix']}")
+        print(f"  2. Starting money   : ${CONFIG['starting_money']}")
+        print(f"  3. Work cooldown    : {CONFIG['work_cooldown']}s")
+        print(f"  4. Rob cooldown     : {CONFIG['rob_cooldown']}s")
+        print(f"  5. Beg cooldown     : {CONFIG['beg_cooldown']}s")
+        print(f"  6. Crime cooldown   : {CONFIG['crime_cooldown']}s")
+        print(f"  7. Gemini AI        : {'ON 🟢' if CONFIG.get('gemini_enabled') else 'OFF 🔴'}")
+        print(f"  8. Done")
+        print()
+        try:
+            choice = input("  Pick a number to change it (or 8 to continue): ").strip()
+        except EOFError:
+            return False
+        if choice == "8" or choice == "":
+            return False
+        if choice == "1":
+            try:
+                v = input(f"  New prefix (current: {CONFIG['prefix']}): ").strip()
+            except EOFError:
+                continue
+            if v:
+                CONFIG["prefix"] = v
+        elif choice == "2":
+            try:
+                v = input(f"  New starting money (current: {CONFIG['starting_money']}): ").strip()
+            except EOFError:
+                continue
+            if v.isdigit() and int(v) >= 0:
+                CONFIG["starting_money"] = int(v)
+            elif v:
+                print("  ❌ Must be a number!"); pause(); continue
+        elif choice in ("3", "4", "5", "6"):
+            key = {"3": "work_cooldown", "4": "rob_cooldown", "5": "beg_cooldown", "6": "crime_cooldown"}[choice]
+            try:
+                v = input(f"  New cooldown in seconds (current: {CONFIG[key]}): ").strip()
+            except EOFError:
+                continue
+            if v.isdigit() and int(v) >= 0:
+                CONFIG[key] = int(v)
+            elif v:
+                print("  ❌ Must be a number!"); pause(); continue
+        elif choice == "7":
+            CONFIG["gemini_enabled"] = not CONFIG.get("gemini_enabled")
+            state = "ON 🟢" if CONFIG["gemini_enabled"] else "OFF 🔴"
+            print(f"  Gemini AI is now {state}")
+            if CONFIG["gemini_enabled"]:
+                print("  (Needs a GEMINI_API_KEY in .env to actually chat!)")
+        else:
+            print("  ❌ Pick 1-8!"); pause(); continue
+        save_config()
+        print("  ✅ Saved!")
+        pause()
+        return True  # changed something → offer restart
 
 
 if __name__ == '__main__':
     load_dotenv()
-    show_splash()
+    show_splash()    # Screen 1: pure splash
+    show_stats()     # Screen 2: stats dashboard
+    if show_settings():  # Screen 3: settings (True = something changed)
+        try:
+            again = input("\n  Restart now to apply changes? (Y/n): ").strip().lower()
+        except EOFError:
+            again = "n"
+        if again in ("", "y", "yes"):
+            print("  🔄 Restarting...\n")
+            os.execv(sys.executable, [sys.executable] + sys.argv)
+    clear_screen()
     TOKEN = os.getenv('DISCORD_TOKEN')
     if not TOKEN:
         print("🔑 No Discord token found.\n")

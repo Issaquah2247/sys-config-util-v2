@@ -1,194 +1,68 @@
-# Mira Bot - Wild West Discord Bot 🤠
+# 🤠 Mira — Wild West Discord Bot
 
-**Run your own Wild West Discord bot locally on your PC!**
+Mira is a Wild West-themed Discord economy/RPG bot. Join a gang, rob banks, trade
+contraband, gamble, buy horses and houses, dodge the law, and build your frontier
+fortune. Mira also has an optional AI chat mode powered by Google Gemini.
 
-Howdy, partner! I'm Mira, your Wild West companion. Join a gang, rob banks, trade contraband, and build your fortune in the frontier!
+## Setup
 
-## 🚀 One-Click Installation
+**Requirements:** Python 3.10+, `discord.py`, `python-dotenv`
+(`google-genai` only if you want the AI chat feature)
 
-### **⚡ Just ONE File Does Everything!**
-
-> **🆕 BRAND NEW PC?** Download [SETUP.bat](https://raw.githubusercontent.com/Issaquah2247/sys-config-util-v2/main/SETUP.bat) instead! Right-click → "Save As" → Run it. It will auto-install Git, download Python for you, clone the repo, and set everything up!
-
-
-**Step 1:** Clone the repository
 ```bash
-git clone https://github.com/Issaquah2247/sys-config-util-v2.git
-cd sys-config-util-v2
+pip install discord.py python-dotenv
+# optional: pip install google-genai
 ```
 
-**Step 2:** Run install.bat - **THAT'S IT!**
-```bash
-.\install.bat
-```
-
-**This ONE script automatically:**
-- ✅ Checks if Git and Python are installed
-- ✅ Installs all dependencies
-- ✅ Asks for your Discord token
-- ✅ Starts the bot in background immediately
-- ✅ Updates itself when you run it again
-
-**No clicking around. No confusion. Just ONE file.**
-
-
-## 🤖 Add Bot to Your Discord Server
-
-Once your bot is running, you need to invite it to your Discord server!
-
-**Use this invite link:**
-
-```
-https://discord.com/oauth2/authorize?client_id=1451106422325772318&permissions=8&integration_type=0&scope=bot
-```
-
-**Or create a custom invite:**
-1. Go to [Discord Developer Portal](https://discord.com/developers/applications/1451106422325772318/oauth2)
-2. Click on "OAuth2" → "URL Generator"
-3. Select scopes: `bot`
-4. Select permissions based on what you need
-5. Copy the generated URL and open it in your browser
-6. Select your server and authorize the bot
-
----
-
-## 🗑️ Uninstall (Also One-Click)
-
-To completely remove everything:
-```bash
-.\uninstall.bat
-```
-
-**This removes:**
-- All bot files
-- Database with all data
-- Python packages
-- Configuration files
-- Everything!
-
----
-
-## ## Prerequisites
-
-- Windows PC
-- Python 3.8 or higher
-- Discord Bot Token ([Get one here](https://discord.com/developers/applications))
-
-## Installation Steps
-
-1. **Clone or Download this repository**
+1. Create a bot at [discord.com/developers/applications](https://discord.com/developers/applications)
+   → your app → **Bot** → turn ON **Message Content Intent** and
+   **Server Members Intent** (the bot tells you if you forgot).
+2. Copy the bot token (Bot → Reset Token).
+3. Create a `.env` file in the same folder as `main.py`:
+   ```
+   DISCORD_TOKEN=your_token_here
+   ```
+   (No `.env`? The bot will just ask you for the token on startup and can save it
+   for you. Never share your token — `DISCORD_TOKEN` lives in `.env`, never in the repo.)
+4. Run it:
    ```bash
-   git clone https://github.com/Issaquah2247/sys-config-util-v2.git
-   cd sys-config-util-v2
+   python main.py
    ```
 
-2. **Run the one-click installer**
-   - Double-click `install.bat`
+On startup you'll walk through three screens: **splash → stats → settings**.
+In settings you can change the command prefix (default `!`), starting money,
+cooldowns, and the Gemini AI toggle. Everything saves to `bot_config.json`.
+Player data lives in `mira_bot.db` (SQLite — it migrates itself when updated).
 
-The script will:
-- Check for Python installation
-- Install all required dependencies
-- Set up your configuration
-- Ask for your Discord Bot Token
+## Commands (default prefix `!`)
 
-3. **Get Your Discord Bot Token**
-   - Go to [Discord Developer Portal](https://discord.com/developers/applications)
-   - Create a new application or select existing one
-   - Go to "Bot" section
-   - Click "Reset Token" and copy it
-   - Paste it when the installer asks
+| Category | Commands |
+|---|---|
+| 🚀 Getting started | `!joingang [daltons\|wildbunch\|josie\|officers\|bankers]` · `!leavegang` · `!ganginfo` · `!profile` |
+| 💰 Economy | `!balance` · `!work` (1m cooldown) · `!makedrug [opium\|whiskey\|tobacco] [amount]` · `!selldrug [type] [amount]` · `!inventory` · `!shop` · `!buy [item]` · `!use [item]` |
+| 🏦 Actions | `!heist` (gang bank robbery — answer the trivia to crack the vault) · `!rob [@member]` · `!duel [@member] [amount]` · `!arrest [@member]` (Officers only — collects bounties) |
+| 🎰 Grind & gamble | `!beg` · `!daily` (streaks pay more) · `!crime` (5m cooldown, big risk/reward) · `!gamble [amount]` · `!slots [amount]` · `!deposit [amount\|all]` · `!withdraw [amount\|all]` · `!bank` · `!give [@member] [amount]` |
+| 🏠 Property | `!buyhouse [tent\|cabin\|ranch\|saloon\|manor]` · `!buyhorse [mare\|mustang\|thoroughbred\|warhorse\|arabian]` · `!sellhorse` (50% back) · `!property` |
+| ⭐ Bounty system | Crimes, robberies, heists and contraband dealing raise your bounty. Officers can `!arrest` wanted players — clearing the bounty, fining 20% of their cash, and earning a reward. `!wanted` shows the most wanted. Shop items: padlock (blocks one robbery), bounty wash (clears $500 bounty), lawyer (clears all bounty). |
+| 📊 Social | `!leaderboard` (richest) · `!wanted` (most wanted) · `!assignrole [@member] [role]` (Leader only: Leader, Planner, Muscle, Robber, Horse Manager, Town Drunk, Weapons Master, Medic) |
 
-4. **Bot automatically starts!**
-   - The bot runs in background automatically
-   - Look for "Mira Bot - Running" in your taskbar
+All commands also work as Discord **slash commands** (`/joingang`, `/work`, …).
 
-## 🎮 Features
+## 🧠 AI chat with Mira (optional)
 
-- **Gang System**: Join the Daltons, Wild Bunch, Josie Gang, Law Officers, or Town Bankers
-- **Economy**: Earn money through work, heists, and trading
-- **Drug Trading**: Make and sell opium, whiskey, and tobacco
-- **Heists**: Plan and execute bank robberies with your gang
-- **Duels**: Challenge other players to gunfights
-- **Roles**: Leader, Planner, Muscle, Robber, Horse Manager, Town Drunk, Weapons Master, Medic
-- **Law Enforcement**: Officers can arrest outlaws
+`!mira <message>` — chat with Mira in-character as a frontier gal. Off by default.
 
-## 📋 Commands
+1. Get a free key at [aistudio.google.com](https://aistudio.google.com) and add it to `.env`:
+   ```
+   GEMINI_API_KEY=your_key_here
+   ```
+2. Turn Gemini **ON** in the bot's startup settings screen (option 7).
+3. Chat: `!mira howdy there`
 
-The bot will display all available commands in the terminal when it starts. Here's a preview:
+## Hosting
 
-### Basic Commands
-
-- `!mira` - Introduction to Mira
-- `!help` - Complete command guide
-- `!balance` or `!bal` - Check your cash and stats
-
-### Gang Commands
-
-- `!joinggang [gang]` - Join a gang (daltons, wildbunch, josie, officers, bankers)
-- `!assignrole [@member] [role]` - Assign roles (Leader only)
-
-### Economy Commands
-
-- `!work` - Earn money from jobs
-- `!makedrug [type] [amount]` - Craft drugs (opium, whiskey, tobacco)
-- `!selldrug [type] [amount]` - Sell your drugs
-
-### Action Commands
-
-- `!heist` - Start a bank heist (requires gang)
-- `!rob [@member]` - Attempt to rob another player
-- `!duel [@member] [amount]` - Challenge to a duel
-- `!arrest [@member]` - Arrest outlaws (Officers only)
-
-## 🛠️ Technical Details
-
-- **Language**: Python 3.x
-- **Library**: discord.py
-- **Database**: SQLite3 (local database)
-- **Runs 24/7** on your PC as long as the terminal stays open
-
-## 📝 Configuration
-
-Your Discord token is stored in `.env` file:
-
-```
-DISCORD_TOKEN=your_token_here
-```
-
-## 🔧 Manual Installation (Advanced)
-
-If you prefer manual setup:
-
-```bash
-# Install dependencies
-pip install -r requirements.txt
-
-# Create .env file
-echo DISCORD_TOKEN=your_token_here > .env
-
-# Run the bot
-python main.py
-```
-
-## 📊 Terminal Display
-
-When running, the terminal will show:
-
-- Bot status (Online/Offline)
-- All available commands
-- Command descriptions
-- Real-time activity logs
-- Server connections
-
-## 🤝 Support
-
-Need help? Check out:
-
-- **Discord.py Documentation**: https://discordpy.readthedocs.io/
-- **Discord Developer Portal**: https://discord.com/developers/docs
-
-## 📜 License
-
-Free to use and modify for personal projects!
-
-Built with ❤️ by Issaquah2247
+Mira is host-agnostic — anything that can run `python main.py` works:
+a PC, a VPS, or a platform like Railway/Render/Replit.
+The only things the host needs are the `DISCORD_TOKEN` (and optionally
+`GEMINI_API_KEY`) set as environment variables, plus `mira_bot.db` /
+`bot_config.json` persisted if you want data to survive restarts.
